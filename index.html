@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Congratulation System (Auto Show)</title>
+  <title>Congratulation System (TV Auto Show)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -32,6 +32,13 @@
     const storage = getStorage(app);
     const COLLECTION_NAME = "banners";
 
+    // ขนาดมาตรฐานทีวี Full HD (16:9)
+    const TV_WIDTH = 1920;
+    const TV_HEIGHT = 1080;
+
+    let isCoverMode = true;
+    let cursorHideTimer = null;
+
     function setStatusMessage(message, type = "info") {
       const statusText = document.getElementById("statusText");
       statusText.classList.remove("hidden", "text-amber-400", "text-emerald-400", "text-rose-400");
@@ -54,11 +61,70 @@
     }
 
     // ==========================================
+    // แปลงรูปเป็น 1920x1080 (Full HD 16:9) พร้อมพื้นหลังเบลอเต็มเฟรม
+    // ==========================================
+    function prepareTvImage(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+
+        reader.onload = (event) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = TV_WIDTH;
+            canvas.height = TV_HEIGHT;
+            const ctx = canvas.getContext("2d");
+
+            // 1. วาดพื้นหลังแบบขยายเต็มเฟรมและเบลอ เพื่อไม่ให้เกิดแถบดำ
+            const bgScale = Math.max(TV_WIDTH / img.width, TV_HEIGHT / img.height);
+            const bgW = img.width * bgScale;
+            const bgH = img.height * bgScale;
+            const bgX = (TV_WIDTH - bgW) / 2;
+            const bgY = (TV_HEIGHT - bgH) / 2;
+
+            ctx.save();
+            ctx.filter = "blur(28px) brightness(0.55)";
+            ctx.drawImage(img, bgX, bgY, bgW, bgH);
+            ctx.restore();
+
+            // 2. วาดรูปหลักให้อยู่ตรงกลางพอดีโดยไม่โดนตัดขอบ
+            const fgScale = Math.min(TV_WIDTH / img.width, TV_HEIGHT / img.height);
+            const fgW = img.width * fgScale;
+            const fgH = img.height * fgScale;
+            const fgX = (TV_WIDTH - fgW) / 2;
+            const fgY = (TV_HEIGHT - fgH) / 2;
+
+            ctx.drawImage(img, fgX, fgY, fgW, fgH);
+
+            canvas.toBlob(
+              (blob) => {
+                if (!blob) {
+                  reject(new Error("ไม่สามารถสร้างไฟล์ภาพ 1920x1080 ได้"));
+                  return;
+                }
+                resolve(blob);
+              },
+              "image/jpeg",
+              0.88
+            );
+          };
+
+          img.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
+          img.src = event.target.result;
+        };
+
+        reader.onerror = () => reject(new Error("ไม่สามารถเปิดไฟล์จากเครื่องได้"));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // ==========================================
     // 2. ฟังก์ชันฝั่งหลังบ้าน (Admin Functions)
     // ==========================================
     window.uploadImage = async function () {
       const fileInput = document.getElementById("imageInput");
       const uploadBtn = document.getElementById("uploadBtn");
+      const autoResizeCheckbox = document.getElementById("autoResizeTv");
       const file = fileInput.files?.[0];
 
       if (!file) {
@@ -74,29 +140,44 @@
       }
 
       uploadBtn.disabled = true;
-      setStatusMessage("กำลังอัปโหลดรูปภาพไปยัง Firebase Storage...", "info");
 
       try {
-        const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const storagePath = `congratulations/${Date.now()}_${cleanFileName}`;
+        let uploadBlob = file;
+        let contentType = file.type;
+        let ext = (file.name.split(".").pop() || "jpg").replace(/[^a-zA-Z0-9]/g, "");
+
+        if (autoResizeCheckbox?.checked) {
+          setStatusMessage("กำลังปรับขนาดรูปเป็น 1920x1080 (Full HD TV)...", "info");
+          uploadBlob = await prepareTvImage(file);
+          contentType = "image/jpeg";
+          ext = "jpg";
+        }
+
+        const baseName = file.name
+          .replace(/\.[^/.]+$/, "")
+          .replace(/[^a-zA-Z0-9_-]/g, "_") || "banner";
+        const storagePath = `congratulations/${Date.now()}_${baseName}_1920x1080.${ext}`;
         const storageRef = ref(storage, storagePath);
 
-        await uploadBytes(storageRef, file, { contentType: file.type });
+        setStatusMessage("กำลังอัปโหลดรูปภาพไปยัง Firebase Storage...", "info");
+        await uploadBytes(storageRef, uploadBlob, { contentType });
 
         setStatusMessage("กำลังสร้างลิงก์รูปภาพ...", "info");
         const downloadURL = await getDownloadURL(storageRef);
 
-        setStatusMessage("กำลังบันทึกลงฐานข้อมูลและส่งขึ้นจอหลัก...", "info");
+        setStatusMessage("กำลังบันทึกลงฐานข้อมูลและส่งขึ้นจอทีวี...", "info");
         await addDoc(collection(db, COLLECTION_NAME), {
           url: downloadURL,
           storagePath: storagePath,
+          width: autoResizeCheckbox?.checked ? TV_WIDTH : null,
+          height: autoResizeCheckbox?.checked ? TV_HEIGHT : null,
           createdAt: serverTimestamp(),
           updatedAt: Date.now()
         });
 
         fileInput.value = "";
-        setStatusMessage("อัปโหลดสำเร็จ! รูปถูกส่งขึ้นหน้าจอแสดงผลแล้วค่ะ", "success");
-        alert("อัปโหลดสำเร็จ! รูปถูกแสดงบนหน้าจอแล้วค่ะ");
+        setStatusMessage("อัปโหลดสำเร็จ! รูปถูกส่งขึ้นหน้าจอทีวีแล้วค่ะ", "success");
+        alert("อัปโหลดสำเร็จ! รูปถูกแสดงบนหน้าจอทีวีแล้วค่ะ");
       } catch (error) {
         console.error("Upload Error:", error);
         const errText = formatFirebaseError(error, "เกิดข้อผิดพลาดระหว่างอัปโหลดไฟล์");
@@ -134,7 +215,7 @@
               <img src="${safeUrl}" alt="Banner image" class="w-full h-full object-cover" onerror="this.alt='โหลดรูปภาพไม่สำเร็จ'; this.classList.add('opacity-40');">
               ${
                 isCurrent
-                  ? '<span class="absolute top-3 left-3 bg-amber-500 text-slate-950 text-xs font-bold px-3 py-1 rounded-full shadow animate-pulse">กำลังขึ้นจอหลัก (ล่าสุด)</span>'
+                  ? '<span class="absolute top-3 left-3 bg-amber-500 text-slate-950 text-xs font-bold px-3 py-1 rounded-full shadow animate-pulse">กำลังขึ้นจอทีวี (ล่าสุด)</span>'
                   : ""
               }
             </div>
@@ -162,7 +243,7 @@
         await updateDoc(doc(db, COLLECTION_NAME, id), {
           updatedAt: Date.now()
         });
-        setStatusMessage("สลับรูปขึ้นหน้าจอหลักเรียบร้อยแล้วค่ะ", "success");
+        setStatusMessage("สลับรูปขึ้นหน้าจอทีวีเรียบร้อยแล้วค่ะ", "success");
       } catch (err) {
         console.error("Update Error:", err);
         const errText = formatFirebaseError(err, "ไม่สามารถสลับรูปแสดงผลได้");
@@ -197,7 +278,7 @@
     };
 
     // ==========================================
-    // 3. ฟังก์ชันฝั่งหน้าจอแสดงผล (Display Screen)
+    // 3. ฟังก์ชันฝั่งหน้าจอแสดงผลทีวี (TV Display Screen)
     // ==========================================
     const qDisplay = query(collection(db, COLLECTION_NAME), orderBy("updatedAt", "desc"), limit(1));
     onSnapshot(
@@ -209,6 +290,7 @@
         if (snapshot.empty) {
           displayImage.removeAttribute("src");
           displayImage.classList.add("opacity-0");
+          emptyState.innerText = "Waiting for image...";
           emptyState.classList.remove("hidden");
           return;
         }
@@ -243,6 +325,46 @@
       }
     );
 
+    window.toggleTvFitMode = () => {
+      const displayImage = document.getElementById("displayImage");
+      const fitBtn = document.getElementById("fitModeBtn");
+      isCoverMode = !isCoverMode;
+
+      if (isCoverMode) {
+        displayImage.classList.remove("object-contain");
+        displayImage.classList.add("object-cover");
+        fitBtn.innerText = "🖥️ โหมด: เต็มจอทีวี (Cover)";
+      } else {
+        displayImage.classList.remove("object-cover");
+        displayImage.classList.add("object-contain");
+        fitBtn.innerText = "📐 โหมด: ครบขอบไม่ตัด (Contain)";
+      }
+    };
+
+    function bindTvControlsVisibility() {
+      const displaySection = document.getElementById("displaySection");
+      const tvControls = document.getElementById("tvControls");
+
+      const showControlsTemporarily = () => {
+        tvControls.classList.remove("opacity-0", "pointer-events-none");
+        tvControls.classList.add("opacity-100");
+        displaySection.style.cursor = "default";
+
+        clearTimeout(cursorHideTimer);
+        cursorHideTimer = setTimeout(() => {
+          if (!displaySection.classList.contains("hidden")) {
+            tvControls.classList.remove("opacity-100");
+            tvControls.classList.add("opacity-0", "pointer-events-none");
+            displaySection.style.cursor = "none";
+          }
+        }, 3000);
+      };
+
+      displaySection.addEventListener("mousemove", showControlsTemporarily);
+      displaySection.addEventListener("click", showControlsTemporarily);
+      showControlsTemporarily();
+    }
+
     window.toggleDisplayMode = (mode) => {
       const adminSection = document.getElementById("adminSection");
       const displaySection = document.getElementById("displaySection");
@@ -250,10 +372,13 @@
       if (mode === "display") {
         adminSection.classList.add("hidden");
         displaySection.classList.remove("hidden");
+        bindTvControlsVisibility();
         if (!document.fullscreenElement) {
           document.documentElement.requestFullscreen().catch(() => {});
         }
       } else {
+        clearTimeout(cursorHideTimer);
+        displaySection.style.cursor = "default";
         displaySection.classList.add("hidden");
         adminSection.classList.remove("hidden");
         if (document.fullscreenElement) {
@@ -273,11 +398,11 @@
   <div id="adminSection" class="max-w-6xl mx-auto p-6 md:p-10">
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8 border-b border-slate-800 pb-6">
       <div>
-        <h1 class="text-3xl font-bold text-amber-400">Admin Panel : Auto Show</h1>
-        <p class="text-slate-400 text-sm mt-1">อัปโหลดปุ๊บ ขึ้นจอปั๊บ (Real-time)</p>
+        <h1 class="text-3xl font-bold text-amber-400">Admin Panel : TV Auto Show</h1>
+        <p class="text-slate-400 text-sm mt-1">รองรับจอทีวี 16:9 (1920×1080) อัปโหลดปุ๊บ ขึ้นจอปั๊บ (Real-time)</p>
       </div>
       <button onclick="window.toggleDisplayMode('display')" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-5 py-3 rounded-2xl transition shadow-lg shadow-emerald-600/20 flex items-center gap-2">
-        🖥️ เปิดหน้าจอแสดงผล
+        📺 เปิดหน้าจอทีวี
       </button>
     </div>
 
@@ -290,6 +415,10 @@
           อัปโหลด & แสดงผลเลย
         </button>
       </div>
+      <label class="inline-flex items-center gap-2.5 mt-4 text-sm text-slate-300 cursor-pointer select-none">
+        <input type="checkbox" id="autoResizeTv" checked class="w-4 h-4 accent-amber-500 rounded">
+        <span>ปรับขนาดรูปเป็น <strong>1920 × 1080 px (Full HD 16:9)</strong> พร้อมพื้นหลังเบลอเต็มจอทีวีอัตโนมัติ</span>
+      </label>
       <p id="statusText" class="text-sm text-amber-400 mt-3 hidden font-medium"></p>
     </div>
 
@@ -297,16 +426,5 @@
     <div id="imageList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
   </div>
 
-  <!-- Display Screen -->
-  <div id="displaySection" class="hidden fixed inset-0 w-screen h-screen bg-black flex items-center justify-center overflow-hidden">
-    <img id="displayImage" src="" alt="Display Screen" class="w-full h-full object-contain aspect-video fade-transition opacity-0">
-    <div id="emptyState" class="absolute text-slate-600 text-2xl font-light tracking-widest uppercase">
-      Waiting for image...
-    </div>
-    <button onclick="window.toggleDisplayMode('admin')" class="absolute bottom-6 right-6 bg-white/10 hover:bg-white/30 text-white backdrop-blur-md px-5 py-2.5 rounded-xl text-sm border border-white/10 transition shadow-xl opacity-20 hover:opacity-100">
-      ⚙️ กลับหน้า Admin
-    </button>
-  </div>
-
-</body>
-</html>
+  <!-- TV Display Screen -->
+  <div id="displaySection" class

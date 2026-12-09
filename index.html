@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Congratulation System (TV Auto Show)</title>
+  <title>Congratulation System (TV Auto Show + Auth)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+    import {
+      getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
+    } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
     import {
       getFirestore, collection, addDoc, onSnapshot,
       query, orderBy, deleteDoc, doc, updateDoc, serverTimestamp, limit
@@ -28,6 +31,7 @@
     };
 
     const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
     const db = getFirestore(app);
     const storage = getStorage(app);
     const COLLECTION_NAME = "banners";
@@ -36,6 +40,7 @@
     const TV_WIDTH = 1920;
     const TV_HEIGHT = 1080;
 
+    let currentUser = null;
     let isCoverMode = true;
     let cursorHideTimer = null;
 
@@ -54,11 +59,80 @@
       statusText.innerText = message;
     }
 
+    function setAuthMessage(message, isError = true) {
+      const authStatus = document.getElementById("authStatus");
+      authStatus.classList.remove("hidden", "text-rose-400", "text-emerald-400");
+      authStatus.classList.add(isError ? "text-rose-400" : "text-emerald-400");
+      authStatus.innerText = message;
+    }
+
     function formatFirebaseError(error, fallbackMessage) {
       const code = error?.code ? `[${error.code}] ` : "";
       const detail = error?.message || fallbackMessage;
       return `${code}${detail}`;
     }
+
+    // ==========================================
+    // ระบบ Login / Logout สำหรับ Admin
+    // ==========================================
+    window.loginAdmin = async function (event) {
+      event.preventDefault();
+      const emailInput = document.getElementById("adminEmail");
+      const passwordInput = document.getElementById("adminPassword");
+      const loginBtn = document.getElementById("loginBtn");
+
+      const email = emailInput.value.trim();
+      const password = passwordInput.value;
+
+      if (!email || !password) {
+        setAuthMessage("กรุณากรอกอีเมลและรหัสผ่านค่ะ", true);
+        return;
+      }
+
+      loginBtn.disabled = true;
+      setAuthMessage("กำลังเข้าสู่ระบบ...", false);
+
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+        passwordInput.value = "";
+        document.getElementById("authStatus").classList.add("hidden");
+      } catch (error) {
+        console.error("Login Error:", error);
+        setAuthMessage(`เข้าสู่ระบบไม่สำเร็จ: ${formatFirebaseError(error, "ตรวจสอบอีเมลหรือรหัสผ่าน")}`, true);
+      } finally {
+        loginBtn.disabled = false;
+      }
+    };
+
+    window.logoutAdmin = async function () {
+      try {
+        await signOut(auth);
+        setStatusMessage("ออกจากระบบเรียบร้อยแล้วค่ะ", "info");
+      } catch (error) {
+        console.error("Logout Error:", error);
+        alert(`ออกจากระบบไม่สำเร็จ:\n${formatFirebaseError(error, "ลองใหม่อีกครั้ง")}`);
+      }
+    };
+
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user;
+      const loginCard = document.getElementById("loginCard");
+      const adminWorkspace = document.getElementById("adminWorkspace");
+      const userInfoBar = document.getElementById("userInfoBar");
+      const currentUserEmail = document.getElementById("currentUserEmail");
+
+      if (user) {
+        loginCard.classList.add("hidden");
+        adminWorkspace.classList.remove("hidden");
+        userInfoBar.classList.remove("hidden");
+        currentUserEmail.innerText = user.email || "Admin";
+      } else {
+        loginCard.classList.remove("hidden");
+        adminWorkspace.classList.add("hidden");
+        userInfoBar.classList.add("hidden");
+        currentUserEmail.innerText = "";
+      }
+    });
 
     // ==========================================
     // แปลงรูปเป็น 1920x1080 (Full HD 16:9) พร้อมพื้นหลังเบลอเต็มเฟรม
@@ -75,7 +149,6 @@
             canvas.height = TV_HEIGHT;
             const ctx = canvas.getContext("2d");
 
-            // 1. วาดพื้นหลังแบบขยายเต็มเฟรมและเบลอ เพื่อไม่ให้เกิดแถบดำ
             const bgScale = Math.max(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const bgW = img.width * bgScale;
             const bgH = img.height * bgScale;
@@ -87,7 +160,6 @@
             ctx.drawImage(img, bgX, bgY, bgW, bgH);
             ctx.restore();
 
-            // 2. วาดรูปหลักให้อยู่ตรงกลางพอดีโดยไม่โดนตัดขอบ
             const fgScale = Math.min(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const fgW = img.width * fgScale;
             const fgH = img.height * fgScale;
@@ -122,6 +194,11 @@
     // 2. ฟังก์ชันฝั่งหลังบ้าน (Admin Functions)
     // ==========================================
     window.uploadImage = async function () {
+      if (!currentUser) {
+        alert("กรุณา Login บัญชี Admin ก่อนอัปโหลดรูปภาพค่ะ");
+        return;
+      }
+
       const fileInput = document.getElementById("imageInput");
       const uploadBtn = document.getElementById("uploadBtn");
       const autoResizeCheckbox = document.getElementById("autoResizeTv");
@@ -169,6 +246,7 @@
         await addDoc(collection(db, COLLECTION_NAME), {
           url: downloadURL,
           storagePath: storagePath,
+          uploadedBy: currentUser.uid,
           width: autoResizeCheckbox?.checked ? TV_WIDTH : null,
           height: autoResizeCheckbox?.checked ? TV_HEIGHT : null,
           createdAt: serverTimestamp(),
@@ -239,6 +317,11 @@
     );
 
     window.showNow = async (id) => {
+      if (!currentUser) {
+        alert("กรุณา Login บัญชี Admin ก่อนสลับรูปภาพค่ะ");
+        return;
+      }
+
       try {
         await updateDoc(doc(db, COLLECTION_NAME, id), {
           updatedAt: Date.now()
@@ -253,6 +336,11 @@
     };
 
     window.deleteBanner = async (id, encodedStoragePath) => {
+      if (!currentUser) {
+        alert("กรุณา Login บัญชี Admin ก่อนลบรูปภาพค่ะ");
+        return;
+      }
+
       if (!confirm("ต้องการลบรูปภาพนี้ออกจากระบบใช่ไหมคะ?")) return;
       const storagePath = decodeURIComponent(encodedStoragePath || "");
 
@@ -401,30 +489,81 @@
         <h1 class="text-3xl font-bold text-amber-400">Admin Panel : TV Auto Show</h1>
         <p class="text-slate-400 text-sm mt-1">รองรับจอทีวี 16:9 (1920×1080) อัปโหลดปุ๊บ ขึ้นจอปั๊บ (Real-time)</p>
       </div>
-      <button onclick="window.toggleDisplayMode('display')" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-5 py-3 rounded-2xl transition shadow-lg shadow-emerald-600/20 flex items-center gap-2">
-        📺 เปิดหน้าจอทีวี
-      </button>
-    </div>
-
-    <div class="bg-slate-900 p-6 md:p-8 rounded-3xl border border-slate-800 mb-10 shadow-2xl">
-      <h2 class="text-xl font-semibold mb-3 text-amber-300">อัปโหลดรูปภาพใหม่</h2>
-      <div class="flex flex-col sm:flex-row gap-4 items-center">
-        <input type="file" id="imageInput" accept="image/*"
-               class="block w-full text-sm text-slate-400 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:font-semibold file:bg-amber-500 file:text-slate-950 hover:file:bg-amber-400 cursor-pointer bg-slate-950 rounded-2xl border border-slate-800">
-        <button onclick="window.uploadImage()" id="uploadBtn" class="w-full sm:w-auto bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-8 py-3.5 rounded-2xl transition whitespace-nowrap shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed">
-          อัปโหลด & แสดงผลเลย
+      <div class="flex flex-wrap items-center gap-3">
+        <div id="userInfoBar" class="hidden items-center gap-3 bg-slate-900 border border-slate-800 px-4 py-2 rounded-2xl text-sm">
+          <span class="text-slate-400">ผู้ใช้งาน:</span>
+          <span id="currentUserEmail" class="text-amber-300 font-medium"></span>
+          <button onclick="window.logoutAdmin()" class="text-rose-400 hover:text-rose-300 font-semibold ml-1">
+            ออกจากระบบ
+          </button>
+        </div>
+        <button onclick="window.toggleDisplayMode('display')" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold px-5 py-3 rounded-2xl transition shadow-lg shadow-emerald-600/20 flex items-center gap-2">
+          📺 เปิดหน้าจอทีวี
         </button>
       </div>
-      <label class="inline-flex items-center gap-2.5 mt-4 text-sm text-slate-300 cursor-pointer select-none">
-        <input type="checkbox" id="autoResizeTv" checked class="w-4 h-4 accent-amber-500 rounded">
-        <span>ปรับขนาดรูปเป็น <strong>1920 × 1080 px (Full HD 16:9)</strong> พร้อมพื้นหลังเบลอเต็มจอทีวีอัตโนมัติ</span>
-      </label>
-      <p id="statusText" class="text-sm text-amber-400 mt-3 hidden font-medium"></p>
     </div>
 
-    <h2 class="text-2xl font-semibold mb-6 text-slate-200">รายการรูปภาพทั้งหมด</h2>
-    <div id="imageList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+    <!-- Login Card (แสดงเมื่อยังไม่ Login) -->
+    <div id="loginCard" class="max-w-md mx-auto bg-slate-900 p-6 md:p-8 rounded-3xl border border-slate-800 shadow-2xl">
+      <h2 class="text-xl font-bold text-amber-300 mb-2">เข้าสู่ระบบผู้ดูแล (Admin Login)</h2>
+      <p class="text-slate-400 text-sm mb-5">กรุณาใช้อีเมลและรหัสผ่านที่สร้างไว้ใน Firebase Authentication เพื่อจัดการรูปภาพ</p>
+      <form onsubmit="window.loginAdmin(event)" class="space-y-4">
+        <div>
+          <label class="block text-sm text-slate-300 mb-1.5">อีเมล (Email)</label>
+          <input type="email" id="adminEmail" required placeholder="admin@example.com"
+                 class="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-slate-100 outline-none transition">
+        </div>
+        <div>
+          <label class="block text-sm text-slate-300 mb-1.5">รหัสผ่าน (Password)</label>
+          <input type="password" id="adminPassword" required placeholder="••••••••"
+                 class="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-slate-100 outline-none transition">
+        </div>
+        <button type="submit" id="loginBtn" class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-3 rounded-xl transition shadow-lg shadow-amber-500/20 disabled:opacity-50">
+          เข้าสู่ระบบ Admin
+        </button>
+      </form>
+      <p id="authStatus" class="text-sm mt-3 hidden font-medium"></p>
+    </div>
+
+    <!-- Admin Workspace (แสดงเมื่อ Login แล้ว) -->
+    <div id="adminWorkspace" class="hidden">
+      <div class="bg-slate-900 p-6 md:p-8 rounded-3xl border border-slate-800 mb-10 shadow-2xl">
+        <h2 class="text-xl font-semibold mb-3 text-amber-300">อัปโหลดรูปภาพใหม่</h2>
+        <div class="flex flex-col sm:flex-row gap-4 items-center">
+          <input type="file" id="imageInput" accept="image/*"
+                 class="block w-full text-sm text-slate-400 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:font-semibold file:bg-amber-500 file:text-slate-950 hover:file:bg-amber-400 cursor-pointer bg-slate-950 rounded-2xl border border-slate-800">
+          <button onclick="window.uploadImage()" id="uploadBtn" class="w-full sm:w-auto bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-8 py-3.5 rounded-2xl transition whitespace-nowrap shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed">
+            อัปโหลด & แสดงผลเลย
+          </button>
+        </div>
+        <label class="inline-flex items-center gap-2.5 mt-4 text-sm text-slate-300 cursor-pointer select-none">
+          <input type="checkbox" id="autoResizeTv" checked class="w-4 h-4 accent-amber-500 rounded">
+          <span>ปรับขนาดรูปเป็น <strong>1920 × 1080 px (Full HD 16:9)</strong> พร้อมพื้นหลังเบลอเต็มจอทีวีอัตโนมัติ</span>
+        </label>
+        <p id="statusText" class="text-sm text-amber-400 mt-3 hidden font-medium"></p>
+      </div>
+
+      <h2 class="text-2xl font-semibold mb-6 text-slate-200">รายการรูปภาพทั้งหมด</h2>
+      <div id="imageList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+    </div>
   </div>
 
   <!-- TV Display Screen -->
-  <div id="displaySection" class
+  <div id="displaySection" class="hidden fixed inset-0 w-screen h-screen bg-black flex items-center justify-center overflow-hidden select-none">
+    <img id="displayImage" src="" alt="TV Display Screen" class="w-screen h-screen object-cover fade-transition opacity-0">
+    <div id="emptyState" class="absolute text-slate-600 text-2xl md:text-4xl font-light tracking-widest uppercase">
+      Waiting for image...
+    </div>
+
+    <div id="tvControls" class="absolute bottom-6 right-6 flex items-center gap-3 transition-opacity duration-300">
+      <button id="fitModeBtn" onclick="window.toggleTvFitMode()" class="bg-slate-900/80 hover:bg-slate-800 text-white backdrop-blur-md px-4 py-2.5 rounded-xl text-sm border border-white/15 transition shadow-xl">
+        🖥️ โหมด: เต็มจอทีวี (Cover)
+      </button>
+      <button onclick="window.toggleDisplayMode('admin')" class="bg-white/15 hover:bg-white/30 text-white backdrop-blur-md px-5 py-2.5 rounded-xl text-sm border border-white/15 transition shadow-xl">
+        ⚙️ กลับหน้า Admin
+      </button>
+    </div>
+  </div>
+
+</body>
+</html>

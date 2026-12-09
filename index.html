@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Congratulation System (TV Auto Show + Auth)</title>
+  <title>Congratulation System (TV Auto Show - Firestore Free)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -14,18 +14,14 @@
       getFirestore, collection, addDoc, onSnapshot,
       query, orderBy, deleteDoc, doc, updateDoc, serverTimestamp, limit
     } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
-    import {
-      getStorage, ref, uploadBytes, getDownloadURL, deleteObject
-    } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js";
 
     // ==========================================
-    // 1. ตั้งค่า Firebase
+    // 1. ตั้งค่า Firebase (ใช้เฉพาะ Auth + Firestore ฟรี)
     // ==========================================
     const firebaseConfig = {
       apiKey: "AIzaSyDqolBzmp4njAnzFZ3FD8WWu2Hab2Y96as",
       authDomain: "report-eb3b7.firebaseapp.com",
       projectId: "report-eb3b7",
-      storageBucket: "report-eb3b7.firebasestorage.app",
       messagingSenderId: "922628841408",
       appId: "1:922628841408:web:448aa379668f577a233225"
     };
@@ -33,12 +29,12 @@
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
     const db = getFirestore(app);
-    const storage = getStorage(app);
     const COLLECTION_NAME = "banners";
 
-    // ขนาดมาตรฐานทีวี Full HD (16:9)
-    const TV_WIDTH = 1920;
-    const TV_HEIGHT = 1080;
+    // ขนาด HD 16:9 และเพดานความยาว Base64 เพื่อไม่ให้เกินลิมิต 1MB ของ Firestore
+    const TV_WIDTH = 1280;
+    const TV_HEIGHT = 720;
+    const MAX_BASE64_CHARS = 780000;
 
     let currentUser = null;
     let isCoverMode = true;
@@ -135,9 +131,9 @@
     });
 
     // ==========================================
-    // แปลงรูปเป็น 1920x1080 (Full HD 16:9) พร้อมพื้นหลังเบลอเต็มเฟรม
+    // แปลงรูปเป็น Base64 (1280x720 พร้อมพื้นหลังเบลอ) สำหรับเก็บใน Firestore
     // ==========================================
-    function prepareTvImage(file) {
+    function prepareFirestoreBase64Image(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
 
@@ -149,6 +145,7 @@
             canvas.height = TV_HEIGHT;
             const ctx = canvas.getContext("2d");
 
+            // 1. วาดพื้นหลังเบลอเต็มเฟรม 16:9
             const bgScale = Math.max(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const bgW = img.width * bgScale;
             const bgH = img.height * bgScale;
@@ -156,10 +153,11 @@
             const bgY = (TV_HEIGHT - bgH) / 2;
 
             ctx.save();
-            ctx.filter = "blur(28px) brightness(0.55)";
+            ctx.filter = "blur(24px) brightness(0.55)";
             ctx.drawImage(img, bgX, bgY, bgW, bgH);
             ctx.restore();
 
+            // 2. วาดภาพหลักให้อยู่ตรงกลางพอดี
             const fgScale = Math.min(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const fgW = img.width * fgScale;
             const fgH = img.height * fgScale;
@@ -168,17 +166,17 @@
 
             ctx.drawImage(img, fgX, fgY, fgW, fgH);
 
-            canvas.toBlob(
-              (blob) => {
-                if (!blob) {
-                  reject(new Error("ไม่สามารถสร้างไฟล์ภาพ 1920x1080 ได้"));
-                  return;
-                }
-                resolve(blob);
-              },
-              "image/jpeg",
-              0.88
-            );
+            // 3. ลดระดับคุณภาพอัตโนมัติจนขนาดไม่เกินขีดจำกัดของ Firestore Document
+            const qualities = [0.82, 0.72, 0.62, 0.52, 0.42];
+            for (const q of qualities) {
+              const dataUrl = canvas.toDataURL("image/jpeg", q);
+              if (dataUrl.length <= MAX_BASE64_CHARS) {
+                resolve(dataUrl);
+                return;
+              }
+            }
+
+            reject(new Error("ไฟล์รูปภาพซับซ้อนเกินไปและมีขนาดใหญ่เกินขีดจำกัดของ Firestore ค่ะ"));
           };
 
           img.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
@@ -201,7 +199,6 @@
 
       const fileInput = document.getElementById("imageInput");
       const uploadBtn = document.getElementById("uploadBtn");
-      const autoResizeCheckbox = document.getElementById("autoResizeTv");
       const file = fileInput.files?.[0];
 
       if (!file) {
@@ -219,48 +216,28 @@
       uploadBtn.disabled = true;
 
       try {
-        let uploadBlob = file;
-        let contentType = file.type;
-        let ext = (file.name.split(".").pop() || "jpg").replace(/[^a-zA-Z0-9]/g, "");
+        setStatusMessage("กำลังบีบอัดและแปลงรูปภาพสำหรับจอทีวี...", "info");
+        const base64Image = await prepareFirestoreBase64Image(file);
 
-        if (autoResizeCheckbox?.checked) {
-          setStatusMessage("กำลังปรับขนาดรูปเป็น 1920x1080 (Full HD TV)...", "info");
-          uploadBlob = await prepareTvImage(file);
-          contentType = "image/jpeg";
-          ext = "jpg";
-        }
-
-        const baseName = file.name
-          .replace(/\.[^/.]+$/, "")
-          .replace(/[^a-zA-Z0-9_-]/g, "_") || "banner";
-        const storagePath = `congratulations/${Date.now()}_${baseName}_1920x1080.${ext}`;
-        const storageRef = ref(storage, storagePath);
-
-        setStatusMessage("กำลังอัปโหลดรูปภาพไปยัง Firebase Storage...", "info");
-        await uploadBytes(storageRef, uploadBlob, { contentType });
-
-        setStatusMessage("กำลังสร้างลิงก์รูปภาพ...", "info");
-        const downloadURL = await getDownloadURL(storageRef);
-
-        setStatusMessage("กำลังบันทึกลงฐานข้อมูลและส่งขึ้นจอทีวี...", "info");
+        setStatusMessage("กำลังบันทึกลง Cloud Firestore และส่งขึ้นจอทีวี...", "info");
         await addDoc(collection(db, COLLECTION_NAME), {
-          url: downloadURL,
-          storagePath: storagePath,
+          url: base64Image,
+          fileName: file.name,
           uploadedBy: currentUser.uid,
-          width: autoResizeCheckbox?.checked ? TV_WIDTH : null,
-          height: autoResizeCheckbox?.checked ? TV_HEIGHT : null,
+          width: TV_WIDTH,
+          height: TV_HEIGHT,
           createdAt: serverTimestamp(),
           updatedAt: Date.now()
         });
 
         fileInput.value = "";
-        setStatusMessage("อัปโหลดสำเร็จ! รูปถูกส่งขึ้นหน้าจอทีวีแล้วค่ะ", "success");
-        alert("อัปโหลดสำเร็จ! รูปถูกแสดงบนหน้าจอทีวีแล้วค่ะ");
+        setStatusMessage("บันทึกสำเร็จ! รูปถูกส่งขึ้นหน้าจอทีวีแล้วค่ะ", "success");
+        alert("บันทึกสำเร็จ! รูปถูกแสดงบนหน้าจอทีวีแล้วค่ะ");
       } catch (error) {
-        console.error("Upload Error:", error);
-        const errText = formatFirebaseError(error, "เกิดข้อผิดพลาดระหว่างอัปโหลดไฟล์");
-        setStatusMessage(`อัปโหลดไม่สำเร็จ: ${errText}`, "error");
-        alert(`เกิดข้อผิดพลาดระหว่างอัปโหลด:\n${errText}`);
+        console.error("Save Error:", error);
+        const errText = formatFirebaseError(error, "เกิดข้อผิดพลาดระหว่างบันทึกรูปภาพ");
+        setStatusMessage(`บันทึกไม่สำเร็จ: ${errText}`, "error");
+        alert(`เกิดข้อผิดพลาดระหว่างบันทึก:\n${errText}`);
       } finally {
         uploadBtn.disabled = false;
       }
@@ -281,8 +258,7 @@
         snapshot.forEach((docSnap, index) => {
           const data = docSnap.data();
           const isCurrent = index === 0;
-          const safeUrl = encodeURI(data.url || "");
-          const safeStoragePath = encodeURIComponent(data.storagePath || "");
+          const imgSrc = data.url || "";
 
           const card = document.createElement("div");
           card.className = `bg-slate-900 rounded-2xl overflow-hidden border-2 shadow-lg transition ${
@@ -290,7 +266,7 @@
           }`;
           card.innerHTML = `
             <div class="relative aspect-video bg-black">
-              <img src="${safeUrl}" alt="Banner image" class="w-full h-full object-cover" onerror="this.alt='โหลดรูปภาพไม่สำเร็จ'; this.classList.add('opacity-40');">
+              <img src="${imgSrc}" alt="Banner image" class="w-full h-full object-cover" onerror="this.alt='โหลดรูปภาพไม่สำเร็จ'; this.classList.add('opacity-40');">
               ${
                 isCurrent
                   ? '<span class="absolute top-3 left-3 bg-amber-500 text-slate-950 text-xs font-bold px-3 py-1 rounded-full shadow animate-pulse">กำลังขึ้นจอทีวี (ล่าสุด)</span>'
@@ -301,7 +277,7 @@
               <button onclick="window.showNow('${docSnap.id}')" class="flex-1 bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-sm py-2 rounded-xl font-medium transition">
                 ${isCurrent ? "กำลังแสดงผลอยู่" : "สลับมาแสดงรูปนี้"}
               </button>
-              <button onclick="window.deleteBanner('${docSnap.id}', '${safeStoragePath}')" class="bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white text-sm px-4 py-2 rounded-xl transition">
+              <button onclick="window.deleteBanner('${docSnap.id}')" class="bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white text-sm px-4 py-2 rounded-xl transition">
                 ลบ
               </button>
             </div>
@@ -335,26 +311,15 @@
       }
     };
 
-    window.deleteBanner = async (id, encodedStoragePath) => {
+    window.deleteBanner = async (id) => {
       if (!currentUser) {
         alert("กรุณา Login บัญชี Admin ก่อนลบรูปภาพค่ะ");
         return;
       }
 
       if (!confirm("ต้องการลบรูปภาพนี้ออกจากระบบใช่ไหมคะ?")) return;
-      const storagePath = decodeURIComponent(encodedStoragePath || "");
 
       try {
-        if (storagePath) {
-          try {
-            await deleteObject(ref(storage, storagePath));
-          } catch (storageErr) {
-            if (storageErr?.code !== "storage/object-not-found") {
-              throw storageErr;
-            }
-          }
-        }
-
         await deleteDoc(doc(db, COLLECTION_NAME, id));
         setStatusMessage("ลบรูปภาพเรียบร้อยแล้วค่ะ", "success");
       } catch (err) {
@@ -487,7 +452,7 @@
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8 border-b border-slate-800 pb-6">
       <div>
         <h1 class="text-3xl font-bold text-amber-400">Admin Panel : TV Auto Show</h1>
-        <p class="text-slate-400 text-sm mt-1">รองรับจอทีวี 16:9 (1920×1080) อัปโหลดปุ๊บ ขึ้นจอปั๊บ (Real-time)</p>
+        <p class="text-slate-400 text-sm mt-1">เก็บลง Firestore โดยตรง (ฟรี 100%) อัปโหลดปุ๊บ ขึ้นจอทีวีปั๊บ</p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <div id="userInfoBar" class="hidden items-center gap-3 bg-slate-900 border border-slate-800 px-4 py-2 rounded-2xl text-sm">
@@ -536,10 +501,9 @@
             อัปโหลด & แสดงผลเลย
           </button>
         </div>
-        <label class="inline-flex items-center gap-2.5 mt-4 text-sm text-slate-300 cursor-pointer select-none">
-          <input type="checkbox" id="autoResizeTv" checked class="w-4 h-4 accent-amber-500 rounded">
-          <span>ปรับขนาดรูปเป็น <strong>1920 × 1080 px (Full HD 16:9)</strong> พร้อมพื้นหลังเบลอเต็มจอทีวีอัตโนมัติ</span>
-        </label>
+        <p class="text-xs text-slate-400 mt-3">
+          ระบบจะแปลงรูปเป็น HD 16:9 (1280×720) พร้อมพื้นหลังเบลอและบีบอัดให้พอดีกับ Cloud Firestore อัตโนมัติ (ฟรี ไม่ใช้ Storage)
+        </p>
         <p id="statusText" class="text-sm text-amber-400 mt-3 hidden font-medium"></p>
       </div>
 

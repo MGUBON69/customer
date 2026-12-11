@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Congratulation System (TV Auto Show - Firestore Free)</title>
+  <title>Congratulation System (TV Auto Show - Full HD Firestore Free)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -31,10 +31,10 @@
     const db = getFirestore(app);
     const COLLECTION_NAME = "banners";
 
-    // ขนาด HD 16:9 และเพดานความยาว Base64 เพื่อไม่ให้เกินลิมิต 1MB ของ Firestore
-    const TV_WIDTH = 1280;
-    const TV_HEIGHT = 720;
-    const MAX_BASE64_CHARS = 780000;
+    // ขนาด Full HD 16:9 และเพดานความยาว Base64 เพื่อไม่ให้เกินลิมิต 1MB ต่อเอกสารของ Firestore
+    const TV_WIDTH = 1920;
+    const TV_HEIGHT = 1080;
+    const MAX_BASE64_CHARS = 960000;
 
     let currentUser = null;
     let isCoverMode = true;
@@ -66,6 +66,10 @@
       const code = error?.code ? `[${error.code}] ` : "";
       const detail = error?.message || fallbackMessage;
       return `${code}${detail}`;
+    }
+
+    function estimateBase64Kb(dataUrl = "") {
+      return Math.round((dataUrl.length * 0.75) / 1024);
     }
 
     // ==========================================
@@ -131,7 +135,7 @@
     });
 
     // ==========================================
-    // แปลงรูปเป็น Base64 (1280x720 พร้อมพื้นหลังเบลอ) สำหรับเก็บใน Firestore
+    // แปลงรูปเป็น Base64 (1920x1080 พร้อมพื้นหลังเบลอ) สำหรับเก็บใน Firestore
     // ==========================================
     function prepareFirestoreBase64Image(file) {
       return new Promise((resolve, reject) => {
@@ -144,8 +148,10 @@
             canvas.width = TV_WIDTH;
             canvas.height = TV_HEIGHT;
             const ctx = canvas.getContext("2d");
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = "high";
 
-            // 1. วาดพื้นหลังเบลอเต็มเฟรม 16:9
+            // 1. วาดพื้นหลังเบลอเต็มเฟรม Full HD 16:9
             const bgScale = Math.max(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const bgW = img.width * bgScale;
             const bgH = img.height * bgScale;
@@ -153,11 +159,11 @@
             const bgY = (TV_HEIGHT - bgH) / 2;
 
             ctx.save();
-            ctx.filter = "blur(24px) brightness(0.55)";
+            ctx.filter = "blur(36px) brightness(0.55)";
             ctx.drawImage(img, bgX, bgY, bgW, bgH);
             ctx.restore();
 
-            // 2. วาดภาพหลักให้อยู่ตรงกลางพอดี
+            // 2. วาดภาพหลักให้อยู่ตรงกลางพอดีโดยไม่บิดสัดส่วน
             const fgScale = Math.min(TV_WIDTH / img.width, TV_HEIGHT / img.height);
             const fgW = img.width * fgScale;
             const fgH = img.height * fgScale;
@@ -166,17 +172,21 @@
 
             ctx.drawImage(img, fgX, fgY, fgW, fgH);
 
-            // 3. ลดระดับคุณภาพอัตโนมัติจนขนาดไม่เกินขีดจำกัดของ Firestore Document
-            const qualities = [0.82, 0.72, 0.62, 0.52, 0.42];
+            // 3. ปรับคุณภาพ JPEG อัตโนมัติให้อยู่ในเพดานขนาดของเอกสาร Firestore
+            const qualities = [0.84, 0.76, 0.68, 0.58, 0.48];
             for (const q of qualities) {
               const dataUrl = canvas.toDataURL("image/jpeg", q);
               if (dataUrl.length <= MAX_BASE64_CHARS) {
-                resolve(dataUrl);
+                resolve({
+                  dataUrl,
+                  quality: q,
+                  sizeKb: estimateBase64Kb(dataUrl)
+                });
                 return;
               }
             }
 
-            reject(new Error("ไฟล์รูปภาพซับซ้อนเกินไปและมีขนาดใหญ่เกินขีดจำกัดของ Firestore ค่ะ"));
+            reject(new Error("รายละเอียดของรูปภาพสูงมากจนขนาดเกินขีดจำกัดของเอกสาร Firestore ค่ะ"));
           };
 
           img.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้"));
@@ -216,23 +226,24 @@
       uploadBtn.disabled = true;
 
       try {
-        setStatusMessage("กำลังบีบอัดและแปลงรูปภาพสำหรับจอทีวี...", "info");
-        const base64Image = await prepareFirestoreBase64Image(file);
+        setStatusMessage("กำลังเรนเดอร์ภาพ Full HD (1920×1080) สำหรับจอทีวี...", "info");
+        const prepared = await prepareFirestoreBase64Image(file);
 
-        setStatusMessage("กำลังบันทึกลง Cloud Firestore และส่งขึ้นจอทีวี...", "info");
+        setStatusMessage(`กำลังบันทึกลง Cloud Firestore (~${prepared.sizeKb} KB) และส่งขึ้นจอทีวี...`, "info");
         await addDoc(collection(db, COLLECTION_NAME), {
-          url: base64Image,
+          url: prepared.dataUrl,
           fileName: file.name,
           uploadedBy: currentUser.uid,
           width: TV_WIDTH,
           height: TV_HEIGHT,
+          quality: prepared.quality,
           createdAt: serverTimestamp(),
           updatedAt: Date.now()
         });
 
         fileInput.value = "";
-        setStatusMessage("บันทึกสำเร็จ! รูปถูกส่งขึ้นหน้าจอทีวีแล้วค่ะ", "success");
-        alert("บันทึกสำเร็จ! รูปถูกแสดงบนหน้าจอทีวีแล้วค่ะ");
+        setStatusMessage(`บันทึกสำเร็จ (${TV_WIDTH}×${TV_HEIGHT}, ~${prepared.sizeKb} KB)! ส่งขึ้นจอทีวีแล้วค่ะ`, "success");
+        alert("บันทึกสำเร็จ! รูปความละเอียด Full HD ถูกส่งขึ้นหน้าจอทีวีแล้วค่ะ");
       } catch (error) {
         console.error("Save Error:", error);
         const errText = formatFirebaseError(error, "เกิดข้อผิดพลาดระหว่างบันทึกรูปภาพ");
@@ -259,6 +270,8 @@
           const data = docSnap.data();
           const isCurrent = index === 0;
           const imgSrc = data.url || "";
+          const resLabel = `${data.width || TV_WIDTH}×${data.height || TV_HEIGHT}`;
+          const sizeKb = estimateBase64Kb(imgSrc);
 
           const card = document.createElement("div");
           card.className = `bg-slate-900 rounded-2xl overflow-hidden border-2 shadow-lg transition ${
@@ -272,6 +285,9 @@
                   ? '<span class="absolute top-3 left-3 bg-amber-500 text-slate-950 text-xs font-bold px-3 py-1 rounded-full shadow animate-pulse">กำลังขึ้นจอทีวี (ล่าสุด)</span>'
                   : ""
               }
+              <span class="absolute bottom-2 right-2 bg-slate-950/80 text-slate-300 text-[11px] px-2.5 py-0.5 rounded-lg border border-white/10">
+                ${resLabel} · ~${sizeKb} KB
+              </span>
             </div>
             <div class="p-4 flex items-center justify-between gap-3">
               <button onclick="window.showNow('${docSnap.id}')" class="flex-1 bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-slate-200 text-sm py-2 rounded-xl font-medium transition">
@@ -452,7 +468,7 @@
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8 border-b border-slate-800 pb-6">
       <div>
         <h1 class="text-3xl font-bold text-amber-400">Admin Panel : TV Auto Show</h1>
-        <p class="text-slate-400 text-sm mt-1">เก็บลง Firestore โดยตรง (ฟรี 100%) อัปโหลดปุ๊บ ขึ้นจอทีวีปั๊บ</p>
+        <p class="text-slate-400 text-sm mt-1">เก็บลง Firestore โดยตรง (ฟรี 100%) ความละเอียด Full HD 1920×1080</p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <div id="userInfoBar" class="hidden items-center gap-3 bg-slate-900 border border-slate-800 px-4 py-2 rounded-2xl text-sm">
@@ -493,7 +509,7 @@
     <!-- Admin Workspace (แสดงเมื่อ Login แล้ว) -->
     <div id="adminWorkspace" class="hidden">
       <div class="bg-slate-900 p-6 md:p-8 rounded-3xl border border-slate-800 mb-10 shadow-2xl">
-        <h2 class="text-xl font-semibold mb-3 text-amber-300">อัปโหลดรูปภาพใหม่</h2>
+        <h2 class="text-xl font-semibold mb-3 text-amber-300">อัปโหลดรูปภาพใหม่ (Full HD 1920×1080)</h2>
         <div class="flex flex-col sm:flex-row gap-4 items-center">
           <input type="file" id="imageInput" accept="image/*"
                  class="block w-full text-sm text-slate-400 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:font-semibold file:bg-amber-500 file:text-slate-950 hover:file:bg-amber-400 cursor-pointer bg-slate-950 rounded-2xl border border-slate-800">
@@ -502,7 +518,7 @@
           </button>
         </div>
         <p class="text-xs text-slate-400 mt-3">
-          ระบบจะแปลงรูปเป็น HD 16:9 (1280×720) พร้อมพื้นหลังเบลอและบีบอัดให้พอดีกับ Cloud Firestore อัตโนมัติ (ฟรี ไม่ใช้ Storage)
+          ระบบจะแปลงรูปเป็น Full HD 16:9 (1920×1080) พร้อมพื้นหลังเบลอและปรับคุณภาพให้อัตโนมัติให้อยู่ในขีดจำกัดเอกสาร Cloud Firestore (ฟรี ไม่ใช้ Storage)
         </p>
         <p id="statusText" class="text-sm text-amber-400 mt-3 hidden font-medium"></p>
       </div>
